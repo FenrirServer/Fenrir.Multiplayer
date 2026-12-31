@@ -279,14 +279,14 @@ namespace Fenrir.Multiplayer
             // Add type to the type map
             _typeHashMap.AddType<TConnectionRequestData>();
 
-            // Add connection request handler delegate
-            TConnectionRequestData connectionRequestData = null;
-            
             // Set connection request handler
             _connectionRequestHandler = async (protocolVersion, clientId, remoteEndPoint, connectionDataReader) =>
             {
                 // Result
                 ConnectionHandlerResult result = new ConnectionHandlerResult();
+
+                // Must be local to this request: a shared variable would hand one client's data to another. Null if the client sent none
+                TConnectionRequestData connectionRequestData = null;
 
                 // If custom connection request data is present, deserialize
                 if (connectionDataReader != null && !connectionDataReader.EndOfData)
