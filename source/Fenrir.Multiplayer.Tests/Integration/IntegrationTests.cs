@@ -5,9 +5,11 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Moq;
 using Newtonsoft.Json;
 using System;
+using System.Collections.Concurrent;
 using System.Linq;
 using System.Net.Http;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Threading.Tasks;
 using TestExternalClass2 = External::Fenrir.Multiplayer.Tests.TestExternalClass;
 
@@ -222,6 +224,82 @@ namespace Fenrir.Multiplayer.Tests
             Assert.IsTrue(connectionResponse.Success, "connection rejected");
 
             await connectionRequestTcs.Task;
+        }
+
+        [TestMethod, Timeout(TestTimeout)]
+        public async Task NetworkServer_DoesNotReusePreviousConnectionRequestData_WhenClientSendsNone()
+        {
+            using var logger = new TestLogger();
+            using var networkServer = new NetworkServer(logger);
+
+            var handlerData = new ConcurrentQueue<CustomConnectionRequestData>();
+            var peerData = new ConcurrentQueue<object>();
+            using var peerConnected = new SemaphoreSlim(0);
+            networkServer.PeerConnected += (sender, e) =>
+            {
+                peerData.Enqueue(e.Peer.ConnectionRequestData);
+                peerConnected.Release();
+            };
+            networkServer.SetConnectionRequestHandler<CustomConnectionRequestData>(connectionRequest =>
+            {
+                handlerData.Enqueue(connectionRequest.Data);
+                return ConnectionResponse.Successful;
+            });
+            networkServer.Start();
+
+            using var firstClient = new NetworkClient(logger);
+            await firstClient.Connect("http://127.0.0.1:27016", new CustomConnectionRequestData() { Token = "secret" });
+            await peerConnected.WaitAsync();
+
+            using var secondClient = new NetworkClient(logger);
+            await secondClient.Connect("http://127.0.0.1:27016");
+            await peerConnected.WaitAsync();
+
+            Assert.AreEqual(2, handlerData.Count);
+            Assert.AreEqual("secret", handlerData.First().Token);
+            Assert.IsNull(handlerData.Last(), "handler was given the previous client's request data");
+            Assert.AreEqual("secret", ((CustomConnectionRequestData)peerData.First()).Token);
+            Assert.IsNull(peerData.Last(), "peer was given the previous client's request data");
+        }
+
+        [TestMethod, Timeout(TestTimeout)]
+        public async Task NetworkServer_KeepsConnectionRequestDataApart_WhenAsyncHandlersOverlap()
+        {
+            using var logger = new TestLogger();
+            using var networkServer = new NetworkServer(logger);
+
+            var peerTokens = new ConcurrentDictionary<string, string>();
+            using var peerConnected = new SemaphoreSlim(0);
+            networkServer.PeerConnected += (sender, e) =>
+            {
+                peerTokens[e.Peer.Id] = ((CustomConnectionRequestData)e.Peer.ConnectionRequestData).Token;
+                peerConnected.Release();
+            };
+
+            // Neither request is answered until both have been read
+            int numRequests = 0;
+            var bothReceived = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
+            networkServer.SetConnectionRequestHandlerAsync<CustomConnectionRequestData>(async connectionRequest =>
+            {
+                if (Interlocked.Increment(ref numRequests) == 2)
+                {
+                    bothReceived.SetResult(null);
+                }
+                await bothReceived.Task;
+                return ConnectionResponse.Successful;
+            });
+            networkServer.Start();
+
+            using var firstClient = new NetworkClient(logger) { ClientId = "first" };
+            using var secondClient = new NetworkClient(logger) { ClientId = "second" };
+            await Task.WhenAll(
+                firstClient.Connect("http://127.0.0.1:27016", new CustomConnectionRequestData() { Token = "first_token" }),
+                secondClient.Connect("http://127.0.0.1:27016", new CustomConnectionRequestData() { Token = "second_token" }));
+            await peerConnected.WaitAsync();
+            await peerConnected.WaitAsync();
+
+            Assert.AreEqual("first_token", peerTokens["first"]);
+            Assert.AreEqual("second_token", peerTokens["second"]);
         }
 
         [TestMethod, Timeout(TestTimeout)]

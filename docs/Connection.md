@@ -129,6 +129,8 @@ networkServer.SetConnectionRequestHandler<MyConnectionRequestData>(MyConnectionR
 networkServer.Start();
 ```
 
+`connectionRequest.Data` is `null` if the client sent no custom data, so check it before you use it.
+
 Finally, you can connect to your server using custom connection request:
 
 ```csharp
